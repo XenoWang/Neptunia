@@ -26,3 +26,4 @@ forge*changelog.txt
 
 README_Modder.txt
 .gitignore
+/AI_Skills/

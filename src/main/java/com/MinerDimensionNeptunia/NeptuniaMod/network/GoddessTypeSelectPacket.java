@@ -16,26 +16,31 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.network.NetworkEvent;
 import net.minecraftforge.network.PacketDistributor;
 
+import javax.annotation.Nullable;
 import java.util.function.Supplier;
 
 public class GoddessTypeSelectPacket {
     private final GoddessType selectedType;
-    private final GoddessDiskGen gen;
+    private final String genName;
 
     public GoddessTypeSelectPacket(GoddessType type, GoddessDiskGen gen) {
+        this(type, gen.name());
+    }
+
+    private GoddessTypeSelectPacket(GoddessType type, String genName) {
         this.selectedType = type;
-        this.gen = gen;
+        this.genName = genName;
     }
 
     public static void encode(GoddessTypeSelectPacket msg, FriendlyByteBuf buf) {
         buf.writeUtf(msg.selectedType.name());
-        buf.writeUtf(msg.gen.name());
+        buf.writeUtf(msg.genName);
     }
 
     public static GoddessTypeSelectPacket decode(FriendlyByteBuf buf) {
         return new GoddessTypeSelectPacket(
                 GoddessType.fromName(buf.readUtf()),
-                GoddessDiskGen.fromName(buf.readUtf()));
+                buf.readUtf());
     }
 
     public static void handle(GoddessTypeSelectPacket msg, Supplier<NetworkEvent.Context> ctx) {
@@ -53,6 +58,11 @@ public class GoddessTypeSelectPacket {
             }
 
             player.getCapability(GoddessCapabilityProvider.GODDESS_CAPABILITY).ifPresent(cap -> {
+                GoddessDiskGen gen = consumeGoddessDisk(player, msg.genName);
+                if (gen == null) {
+                    player.sendSystemMessage(Component.translatable("message.miner_dimension_neptunia.missing_goddess_disk"));
+                    return;
+                }
                 boolean wasSelected = cap.getAbility();
 
                 // 若正在变身，先移除旧女神的属性加成与飞行（先清后写，绝不叠加），
@@ -69,10 +79,7 @@ public class GoddessTypeSelectPacket {
                 // 覆盖为新选择的女神与世代
                 cap.setAbility(true);
                 cap.setGoddessType(msg.selectedType);
-                cap.setDiskGen(msg.gen);
-
-                // 消耗 1 张本次使用的世代磁盘
-                consumeGoddessDisk(player, msg.gen);
+                cap.setDiskGen(gen);
 
                 // 给予该女神的默认武器（已拥有则不重复给）
                 Goddess goddess = GoddessRegistry.getInstance().getGoddess(msg.selectedType);
@@ -81,7 +88,7 @@ public class GoddessTypeSelectPacket {
                 }
 
                 // 更新缓存（死亡→重生恢复用）
-                Neptunia.updatePlayerCache(player.getUUID(), cap.getAbility(), msg.selectedType, msg.gen,
+                Neptunia.updatePlayerCache(player.getUUID(), cap.getAbility(), msg.selectedType, gen,
                         cap.getTransformStartTime());
 
                 // 同步给客户端（含磁盘世代，客户端倒计时时长随世代变化）
@@ -91,30 +98,31 @@ public class GoddessTypeSelectPacket {
                                 cap.getAbility(),
                                 cap.getTransformStartTime(),
                                 msg.selectedType,
-                                msg.gen
+                                gen
                         )
                 );
 
                 player.sendSystemMessage(Component.literal(wasSelected
-                        ? "你重新选择了女神：" + msg.selectedType.name() + "（世代 " + msg.gen.name() + "）"
+                        ? "你重新选择了女神：" + msg.selectedType.name() + "（世代 " + gen.name() + "）"
                         : "你获得了女神化的能力，并选择了 " + msg.selectedType.name()));
             });
         });
         context.setPacketHandled(true);
     }
 
-    /** 消耗 1 张指定世代的女神磁盘（选择女神后扣除） */
-    private static void consumeGoddessDisk(ServerPlayer player, GoddessDiskGen gen) {
-        for (int i = 0; i < player.getInventory().getContainerSize(); i++) {
-            ItemStack stack = player.getInventory().getItem(i);
-            if (stack.getItem() instanceof GoddessDiskItem disk && disk.getGen() == gen) {
-                stack.shrink(1);
-                if (stack.isEmpty()) {
-                    player.getInventory().setItem(i, ItemStack.EMPTY);
+    @Nullable
+    private static GoddessDiskGen consumeGoddessDisk(ServerPlayer player, String genName) {
+        var inventory = player.getInventory();
+        for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+            ItemStack stack = inventory.getItem(slot);
+            if (stack.getItem() instanceof GoddessDiskItem disk && disk.getGen().name().equals(genName)) {
+                ItemStack consumed = inventory.removeItem(slot, 1);
+                if (!consumed.isEmpty()) {
+                    return disk.getGen();
                 }
-                return;
             }
         }
+        return null;
     }
 
     /**
